@@ -11,7 +11,7 @@ Lab học tập cho môn An toàn mạng máy tính: dựng mạng overlay OpenZ
 | 0 | Chuẩn bị: repo, quy ước, kiểm tra môi trường | Có trong repo này |
 | 1 | Baseline: web + Kali, chưa có Ziti | Có trong repo này |
 | 2 | Dựng controller, router, ZAC | Có trong repo này |
-| 3-4 | Policy, đưa client/server vào overlay | Chưa làm |
+| 3-4 | Identity, service, policy và overlay | Có trong repo này |
 | 5 | Kiểm thử tấn công có Ziti | Chưa làm |
 
 ## Cấu trúc thư mục
@@ -123,6 +123,25 @@ docker compose -f docker-compose.ziti.yml down
 ```
 
 Không xóa volume trừ khi muốn reset lab: `docker compose -f docker-compose.ziti.yml down -v`.
+
+## Giai đoạn 3-4: Identity, service và policy
+
+Sau khi controller đã khỏe, chạy:
+
+```bash
+docker compose -f docker-compose.ziti.yml up -d
+docker compose -f docker-compose.ziti.yml logs controller-init
+```
+
+Container `zt-controller-init` chạy `scripts/20-ziti-policy.sh` một lần để tạo:
+
+- Identity `client-01` có attribute `clients`, identity `client-02` không có attribute.
+- Identity `web-server` có attribute `servers` và `ssh-server` có attribute `ssh-servers`.
+- Service `web-service` với intercept `web.ziti:80` và host `zt-web:80`.
+- Service `ssh-service` với intercept `ssh.ziti:22` và host `zt-ssh:22`.
+- Policies `web-dial`, `web-bind`, `ssh-bind`, `all-routers`, `all-svc`.
+
+Nếu service hoặc policy đã tồn tại, script bỏ qua phần trùng và không ghi đè policy hiện có.
 
 ## Quy ước đặt tên (cả nhóm dùng chung)
 
