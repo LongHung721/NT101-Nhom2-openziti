@@ -53,6 +53,7 @@ services:
     volumes:
       - ziti-data:/persistent
       - ./scripts:/lab-scripts:ro
+      - ./identities:/identities
     networks:
       - ziti-control
     restart: "no"

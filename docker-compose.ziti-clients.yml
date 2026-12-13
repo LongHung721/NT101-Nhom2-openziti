@@ -1,0 +1,87 @@
+# Phía CLIENT của lab Ziti: 3 identity, mỗi identity một tunneler chạy chế độ intercept.
+#
+#   client-01  Dial web          (kỳ vọng: web.ziti OK, ssh.ziti bị từ chối)
+#   client-02  không quyền gì    (kỳ vọng: cả hai bị từ chối)
+#   admin-01   Dial ssh          (kỳ vọng: ssh.ziti thấy banner SSH, web.ziti bị từ chối)
+#
+# Mỗi cặp gồm:
+#   <tên>-tunnel : ziti-edge-tunnel "run" (tạo giao diện tun, DNS *.ziti, chặn lưu lượng)
+#   <tên>        : container công cụ (curl, ssh, nc) DÙNG CHUNG network namespace của tunneler,
+#                  nên tên web.ziti / ssh.ziti phân giải được trong đó.
+#
+# THỨ TỰ CHẠY: lõi Ziti (docker-compose.ziti.yml) -> chạy xong controller-init (đã xuất
+# identities/*.jwt) -> phần app -> file này. Dùng scripts/50-clients-up.sh để nạp JWT, hoặc làm tay:
+#   ZITI_ENROLL_TOKEN_CLIENT01="$(cat identities/client-01.jwt)" docker compose -f docker-compose.ziti-clients.yml up -d client-01-tunnel client-01
+# Luôn nêu tên dịch vụ trong `up`; không `up -d` trống.
+#
+# CHƯA kiểm chứng trên Docker thật. Chỗ rủi ro: DNS trong container (xem ghi chú dưới).
+name: ziti-lab-clients
+
+networks:
+  zt-ctrl-net:
+    external: true
+
+volumes:
+  zt-client-01-id: { name: zt-client-01-id }
+  zt-client-02-id: { name: zt-client-02-id }
+  zt-admin-01-id:  { name: zt-admin-01-id }
+
+x-tunnel: &tunnel
+  image: ${ZITI_EDGE_TUNNEL_IMAGE:-docker.io/openziti/ziti-edge-tunnel:latest}
+  command: ["run"]
+  restart: unless-stopped
+  cap_add: [NET_ADMIN]
+  devices:
+    - /dev/net/tun:/dev/net/tun
+  # Ziti DNS mặc định 100.64.0.2. Docker nhúng DNS (127.0.0.11) sẽ chuyển tiếp truy vấn lên đây;
+  # truy vấn đi từ trong netns của container nên tới được DNS của tunneler. Nếu *.ziti không phân giải,
+  # xem mục "Sự cố" trong scripts/50-clients-test.sh.
+  dns:
+    - 100.64.0.2
+    - 127.0.0.11
+  networks: [zt-ctrl-net]
+
+x-tools: &tools
+  image: ziti-lab/ztclient:local
+  build:
+    context: ./images/ztclient
+    args:
+      ALPINE_VERSION: ${ALPINE_VERSION:-3.20}
+  restart: unless-stopped
+
+services:
+  client-01-tunnel:
+    <<: *tunnel
+    container_name: zt-client-01-tunnel
+    environment:
+      ZITI_ENROLL_TOKEN: ${ZITI_ENROLL_TOKEN_CLIENT01:-}
+    volumes: [zt-client-01-id:/ziti-edge-tunnel]
+  client-01:
+    <<: *tools
+    container_name: zt-client-01
+    network_mode: "service:client-01-tunnel"
+    depends_on: [client-01-tunnel]
+
+  client-02-tunnel:
+    <<: *tunnel
+    container_name: zt-client-02-tunnel
+    environment:
+      ZITI_ENROLL_TOKEN: ${ZITI_ENROLL_TOKEN_CLIENT02:-}
+    volumes: [zt-client-02-id:/ziti-edge-tunnel]
+  client-02:
+    <<: *tools
+    container_name: zt-client-02
+    network_mode: "service:client-02-tunnel"
+    depends_on: [client-02-tunnel]
+
+  admin-01-tunnel:
+    <<: *tunnel
+    container_name: zt-admin-01-tunnel
+    environment:
+      ZITI_ENROLL_TOKEN: ${ZITI_ENROLL_TOKEN_ADMIN01:-}
+    volumes: [zt-admin-01-id:/ziti-edge-tunnel]
+  admin-01:
+    <<: *tools
+    container_name: zt-admin-01
+    network_mode: "service:admin-01-tunnel"
+    depends_on: [admin-01-tunnel]

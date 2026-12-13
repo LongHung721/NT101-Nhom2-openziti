@@ -40,16 +40,33 @@ exists_service_edge_router_policy() {
   ziti edge list service-edge-router-policies 2>/dev/null | grep -Fq "$1"
 }
 
+# Thu muc luu file JWT (duoc mount tu ./identities tren may host).
+JWT_DIR="${JWT_DIR:-/identities}"
+
 create_identity() {
   local name="$1"
   local attributes="${2:-}"
+  local jwt="$JWT_DIR/$name.jwt"
+
   if exists_identity "$name"; then
-    echo "Identity da ton tai: $name"
-  elif [ -n "$attributes" ]; then
-    ziti edge create identity "$name" --role-attributes "$attributes"
-  else
-    ziti edge create identity "$name"
+    # JWT chi lay duoc luc TAO identity. Neu thieu file thi khong tu tao lai duoc.
+    if [ -f "$jwt" ]; then
+      echo "Identity da ton tai va da co JWT: $name"
+    else
+      echo "CANH BAO: identity '$name' da ton tai nhung khong co file $jwt"
+      echo "          (co the da enroll, hoac tao tu lan chay cu). Neu can JWT moi:"
+      echo "          xoa identity trong ZAC (hoac: ziti edge delete identity $name) roi chay lai script."
+    fi
+    return 0
   fi
+
+  mkdir -p "$JWT_DIR"
+  if [ -n "$attributes" ]; then
+    ziti edge create identity "$name" --role-attributes "$attributes" -o "$jwt"
+  else
+    ziti edge create identity "$name" -o "$jwt"
+  fi
+  chmod a+r "$jwt"   # file do root trong container tao ra; de user tren host doc duoc
 }
 
 step "1/5 Tao identities"
@@ -57,6 +74,9 @@ create_identity "client-01" "clients"
 create_identity "client-02"
 create_identity "web-server" "servers"
 create_identity "ssh-server" "ssh-servers"
+# Nguoi dung duy nhat duoc Dial ssh-service: de chung minh service ssh dung duoc,
+# va de doi chung voi client-01 (co quyen web nhung KHONG co quyen ssh).
+create_identity "admin-01" "admins"
 
 step "2/5 Tao intercept va host configs"
 if exists_config "web.intercept"; then
@@ -115,6 +135,14 @@ else
   ziti edge create service-policy "web-bind" Bind \
     --identity-roles "#servers" \
     --service-roles "@web-service"
+fi
+
+if exists_policy "ssh-dial"; then
+  echo "Policy da ton tai: ssh-dial"
+else
+  ziti edge create service-policy "ssh-dial" Dial \
+    --identity-roles "#admins" \
+    --service-roles "@ssh-service"
 fi
 
 if exists_policy "ssh-bind"; then

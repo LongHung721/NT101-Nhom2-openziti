@@ -52,8 +52,6 @@ step "4/6 Nghe lén lưu lượng HTTP trong lúc người dùng truy cập"
 SNIFF_PID=$!
 sleep 3
 
-# GET có Basic Auth, rồi POST form. POST vào nginx tĩnh trả 405: bình thường,
-# vì mục đích chỉ là có dữ liệu chạy trên đường truyền.
 "${COMPOSE[@]}" exec -T client sh -c "
   curl -sS -u '${DEMO_USER}:${DEMO_PASS}' -A 'ziti-lab-client/1.0' -o /dev/null \
        -w 'GET  /  -> HTTP %{http_code}\n' http://web/
@@ -61,13 +59,12 @@ sleep 3
        -w 'POST /  -> HTTP %{http_code}\n' http://web/
 " | tee "$OUT_HOST/client-requests.txt"
 
-wait "$SNIFF_PID" || true     # timeout kết thúc tcpdump nên mã thoát 124 là bình thường
+wait "$SNIFF_PID" || true     
 
 step "5/6 Trích nội dung chữ rõ từ file pcap"
 "${COMPOSE[@]}" exec -T sniffer /lab-scripts/extract-http.sh \
   "$OUT_CTR/baseline-http.pcap" "$OUT_CTR/http-plaintext-extract.txt"
 
-# Trả quyền sở hữu file về user hiện tại (file do root trong container tạo ra)
 "${COMPOSE[@]}" exec -T sniffer chown -R "$(id -u):$(id -g)" "$OUT_CTR" || true
 
 step "6/6 Tổng hợp RESULT.md"
