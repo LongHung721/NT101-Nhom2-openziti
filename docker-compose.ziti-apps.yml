@@ -1,61 +1,16 @@
-# ============================================================
-# PHÍA ỨNG DỤNG CỦA STACK ZITI (Giai đoạn 4-5) - người phụ trách: B
-#
-# File này CHỈ chứa web, ssh, các tunneler phía server và máy tấn công.
-# Lõi Ziti (controller, router, ZAC) nằm ở docker-compose.ziti.yml (của A).
-#
-# THỨ TỰ CHẠY (lõi Ziti phải lên trước, vì file này dùng lại network zt-ctrl-net):
-#   docker compose -f docker-compose.ziti.yml up -d
-#   docker compose -f docker-compose.ziti-apps.yml up -d --build
-#
-# KHÔNG gộp hai file bằng nhiều -f trong một lệnh (zt-ctrl-net bị khai báo hai kiểu).
-# Tắt phần app (không đụng lõi Ziti):  docker compose -f docker-compose.ziti-apps.yml down
-# Không chạy cùng lúc với lab baseline nếu máy yếu (xem README).
-#
-# Lỗi "network zt-ctrl-net declared as external, but could not be found"
-#   => lõi Ziti chưa chạy, hãy bật docker-compose.ziti.yml trước.
-#
-# ENROLL TUNNELER (lần đầu, sau khi có file JWT từ Giai đoạn 3):
-#   ZITI_ENROLL_TOKEN="$(cat identities/web-server.jwt)" \
-#     docker compose -f docker-compose.ziti-apps.yml up -d web-tunneler
-#   ZITI_ENROLL_TOKEN="$(cat identities/ssh-server.jwt)" \
-#     docker compose -f docker-compose.ziti-apps.yml up -d ssh-tunneler
-#   Mỗi tunneler giữ MỘT identity, lưu trong volume riêng (zt-web-tunneler-id,
-#   zt-ssh-tunneler-id); các lần khởi động sau không cần token nữa. JWT chỉ dùng
-#   được MỘT lần và hết hạn theo cấu hình controller (mặc định: 7 ngày).
-#   Hãy luôn ghi RÕ tên service khi chạy up, đừng gõ "up -d" trơn: lệnh trơn sẽ
-#   bật cả hai tunneler khi chưa có token.
-#
-# MÔ HÌNH MẠNG
-#
-#   zt-attacker-net (172.30.0.0/24)       zt-ctrl-net (của A, Docker tự cấp dải)
-#     attacker .20  ───────────────┐        controller, router, ZAC
-#                                  └─────►  attacker, web-tunneler cũng nằm ở đây
-#
-#   zt-app-net (172.29.0.0/24, internal)
-#     web .10 (alias web-backend)  ◄── web-tunneler .11 (cầu nối tới web)
-#     ssh .12 (alias ssh-backend)  ◄── ssh-tunneler .13 (cầu nối tới ssh)
-#     insider .20 (chỉ khi bật profile "control")
-#
-#   Web và ssh CHỈ nằm trong zt-app-net, không có "ports:". Attacker KHÔNG nằm trong
-#   zt-app-net nên không có đường tới web, nhưng vẫn chạm được router/controller
-#   qua zt-ctrl-net (phục vụ kịch bản 7).
-# ============================================================
 name: ziti-lab-apps
 
 services:
-  # --- Dịch vụ nội bộ cần giấu (dark service) ---
   web:
-    image: nginx:${NGINX_VERSION:-1.27.5-alpine}   # cùng phiên bản với baseline
+    image: nginx:${NGINX_VERSION:-1.27.5-alpine}   
     container_name: zt-web
-    # CỐ Ý KHÔNG có "ports:" và KHÔNG nằm trong zt-ctrl-net.
     volumes:
       - ./ziti-apps/web:/usr/share/nginx/html:ro
     networks:
       zt-app-net:
         ipv4_address: 172.29.0.10
         aliases:
-          - web-backend          # host.v1 của service Ziti trỏ vào địa chỉ này
+          - web-backend          
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
       interval: 5s
@@ -63,37 +18,31 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # --- Tunneler phía server: chỉ "host" dịch vụ, không lắng nghe cổng inbound ---
-  # Image chạy `ziti-edge-tunnel run-host`. Nối ra router (outbound) và chuyển
-  # traffic từ overlay vào web-backend:80.
   web-tunneler:
     image: ${ZITI_HOST_IMAGE:-docker.io/openziti/ziti-host:latest}
-    # TODO nhóm: ghim phiên bản cụ thể (xem tag trên Docker Hub) rồi đặt
-    # ZITI_HOST_IMAGE trong .env, để kết quả tái lập được.
+
     container_name: zt-web-tunneler
     environment:
-      - ZITI_ENROLL_TOKEN          # truyền từ shell ở lần chạy đầu, xem hướng dẫn ở đầu file
+      - ZITI_ENROLL_TOKEN          
     volumes:
-      - zt-web-tunneler-id:/ziti-edge-tunnel     # nơi lưu identity đã enroll
+      - zt-web-tunneler-id:/ziti-edge-tunnel     
     networks:
       zt-app-net:
         ipv4_address: 172.29.0.11
-      zt-ctrl-net: {}            # để nối tới controller (1280) và router (3022)
+      zt-ctrl-net: {}           
     depends_on:
       web:
         condition: service_healthy
     restart: unless-stopped
 
-  # --- Dịch vụ thứ hai cần giấu: SSH (kịch bản di chuyển ngang) ---
-  # Không có "ports:", chỉ nằm trong zt-app-net. Xem images/ssh/Dockerfile:
-  # sshd thật nhưng KHÔNG có tài khoản đăng nhập được.
+
   ssh:
     build:
       context: ./images/ssh
       args:
         ALPINE_VERSION: ${ALPINE_VERSION:-3.20}
     image: ziti-lab/ssh:local
-    container_name: zt-ssh            # trùng địa chỉ host trong config ssh.host (zt-ssh:22)
+    container_name: zt-ssh            
     hostname: ssh
     networks:
       zt-app-net:
@@ -107,13 +56,12 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # --- Tunneler phía server cho ssh: identity "ssh-server" (Bind ssh-service) ---
-  # Một tunneler chỉ giữ MỘT identity, nên tách riêng khỏi web-tunneler.
+
   ssh-tunneler:
     image: ${ZITI_HOST_IMAGE:-docker.io/openziti/ziti-host:latest}
     container_name: zt-ssh-tunneler
     environment:
-      - ZITI_ENROLL_TOKEN          # truyền từ shell ở lần chạy đầu, xem hướng dẫn ở đầu file
+      - ZITI_ENROLL_TOKEN          
     volumes:
       - zt-ssh-tunneler-id:/ziti-edge-tunnel
     networks:
@@ -125,11 +73,11 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # --- Kẻ tấn công từ bên ngoài ---
+
   attacker:
     build:
       context: ./images/kali
-    image: ziti-lab/kali:local   # dùng lại đúng image của baseline
+    image: ziti-lab/kali:local   
     container_name: zt-ziti-attacker
     hostname: attacker
     cap_add: [NET_ADMIN, NET_RAW]
@@ -142,14 +90,9 @@ services:
     networks:
       zt-attacker-net:
         ipv4_address: 172.30.0.20
-      zt-ctrl-net: {}            # chạm được router/controller cho kịch bản 7; KHÔNG vào zt-app-net
+      zt-ctrl-net: {}            
     restart: unless-stopped
 
-  # --- ĐỐI CHỨNG (chỉ bật khi cần): kẻ đã đứng sẵn trong mạng của web ---
-  # Web vẫn không publish cổng, nhưng nginx vẫn lắng nghe cục bộ nên nmap vẫn thấy cổng 80.
-  # Kết quả này cho thấy ranh giới của Ziti: nó bảo vệ đường vào qua mạng,
-  # không che dịch vụ khỏi kẻ đã ở cùng mạng với server.
-  #   docker compose -f docker-compose.ziti-apps.yml --profile control up -d insider
   insider:
     profiles: ["control"]
     build:
@@ -172,13 +115,12 @@ services:
         condition: service_healthy
 
 networks:
-  # Do A tạo trong docker-compose.ziti.yml (name: zt-ctrl-net). Phải bật lõi Ziti trước.
+
   zt-ctrl-net:
     external: true
     name: zt-ctrl-net
 
-  # Mạng "nội bộ": chỉ web, tunneler của server (và insider khi đối chứng).
-  # internal: true => Docker không cấp đường ra ngoài/đường vào từ host.
+
   zt-app-net:
     name: zt-app-net
     driver: bridge
@@ -187,7 +129,6 @@ networks:
       config:
         - subnet: 172.29.0.0/24
 
-  # Mạng của kẻ tấn công ("bên ngoài").
   zt-attacker-net:
     name: zt-attacker-net
     driver: bridge

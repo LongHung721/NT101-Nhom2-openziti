@@ -1,20 +1,3 @@
-# Phía CLIENT của lab Ziti: 3 identity, mỗi identity một tunneler chạy chế độ intercept.
-#
-#   client-01  Dial web          (kỳ vọng: web.ziti OK, ssh.ziti bị từ chối)
-#   client-02  không quyền gì    (kỳ vọng: cả hai bị từ chối)
-#   admin-01   Dial ssh          (kỳ vọng: ssh.ziti thấy banner SSH, web.ziti bị từ chối)
-#
-# Mỗi cặp gồm:
-#   <tên>-tunnel : ziti-edge-tunnel "run" (tạo giao diện tun, DNS *.ziti, chặn lưu lượng)
-#   <tên>        : container công cụ (curl, ssh, nc) DÙNG CHUNG network namespace của tunneler,
-#                  nên tên web.ziti / ssh.ziti phân giải được trong đó.
-#
-# THỨ TỰ CHẠY: lõi Ziti (docker-compose.ziti.yml) -> chạy xong controller-init (đã xuất
-# identities/*.jwt) -> phần app -> file này. Dùng scripts/50-clients-up.sh để nạp JWT, hoặc làm tay:
-#   ZITI_ENROLL_TOKEN_CLIENT01="$(cat identities/client-01.jwt)" docker compose -f docker-compose.ziti-clients.yml up -d client-01-tunnel client-01
-# Luôn nêu tên dịch vụ trong `up`; không `up -d` trống.
-#
-# CHƯA kiểm chứng trên Docker thật. Chỗ rủi ro: DNS trong container (xem ghi chú dưới).
 name: ziti-lab-clients
 
 networks:
@@ -33,9 +16,6 @@ x-tunnel: &tunnel
   cap_add: [NET_ADMIN]
   devices:
     - /dev/net/tun:/dev/net/tun
-  # Ziti DNS mặc định 100.64.0.2. Docker nhúng DNS (127.0.0.11) sẽ chuyển tiếp truy vấn lên đây;
-  # truy vấn đi từ trong netns của container nên tới được DNS của tunneler. Nếu *.ziti không phân giải,
-  # xem mục "Sự cố" trong scripts/50-clients-test.sh.
   dns:
     - 100.64.0.2
     - 127.0.0.11

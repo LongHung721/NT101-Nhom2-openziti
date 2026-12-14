@@ -27,6 +27,7 @@ services:
         aliases:
           - ziti-edge-controller
           - ziti-controller
+          - ziti
     healthcheck:
       test: ["CMD-SHELL", "curl -m 1 -s -k -f https://127.0.0.1:${ZITI_CTRL_EDGE_ADVERTISED_PORT:-1280}/edge/client/v1/version"]
       start_period: 30s
@@ -64,7 +65,7 @@ services:
     env_file:
       - .env
     environment:
-      ZITI_CTRL_ADVERTISED_ADDRESS: "${ZITI_CTRL_ADVERTISED_ADDRESS:-ziti-controller}"
+      ZITI_CTRL_ADVERTISED_ADDRESS: "${ZITI_CTRL_ADVERTISED_ADDRESS:-ziti}"
       ZITI_CTRL_ADVERTISED_PORT: "${ZITI_CTRL_ADVERTISED_PORT:-6262}"
       ZITI_CTRL_EDGE_ADVERTISED_ADDRESS: "${ZITI_CTRL_EDGE_ADVERTISED_ADDRESS:-ziti-edge-controller}"
       ZITI_CTRL_EDGE_ADVERTISED_PORT: "${ZITI_CTRL_EDGE_ADVERTISED_PORT:-1280}"
@@ -84,7 +85,9 @@ services:
     volumes:
       - ziti-data:/persistent
     networks:
-      - ziti-control
+      ziti-control:
+        aliases:
+          - ziti-edge-router
     restart: unless-stopped
 
   zac:

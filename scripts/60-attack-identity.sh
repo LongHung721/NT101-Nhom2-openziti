@@ -33,6 +33,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 
 CONTROLLER="${CONTROLLER:-zt-controller}"
+ZITI="${ZITI_BIN:-/var/openziti/ziti-bin/ziti}"   # `ziti` không nằm trong PATH của container quickstart
 ATTACKER="${ATTACKER:-zt-ziti-attacker}"
 API="${CTRL_API:-https://ziti-edge-controller:1280}"
 WORK=/tmp/idtest                      # thư mục tạm TRONG container controller / attacker
@@ -65,7 +66,7 @@ logrun() { printf '$ %s\n' "$*" >> "$LOG"; }
 NAMES=(idtest-replay idtest-tamper idtest-web idtest-none idtest-revoke)
 
 cleanup() {
-  for n in "${NAMES[@]}"; do zc ziti edge delete identity "$n" >/dev/null 2>&1 || true; done
+  for n in "${NAMES[@]}"; do zc "$ZITI" edge delete identity "$n" >/dev/null 2>&1 || true; done
   zc rm -rf "$WORK" >/dev/null 2>&1 || true
   za rm -rf "$WORK" >/dev/null 2>&1 || true
 }
@@ -73,17 +74,17 @@ trap cleanup EXIT
 
 zlogin() {
   docker exec -e ZITI_PWD="$ZITI_PWD" -e ZITI_USER="$ZITI_USER" "$CONTROLLER" sh -c \
-    "ziti edge login '$API' -u \"\$ZITI_USER\" -p \"\$ZITI_PWD\" -y" >>"$LOG" 2>&1
+    "'$ZITI' edge login '$API' -u \"\$ZITI_USER\" -p \"\$ZITI_PWD\" -y" >>"$LOG" 2>&1
 }
 
 # Lệnh CLI hỏng cú pháp (khác với "bị từ chối vì lý do bảo mật") thì dừng, tránh báo ĐẠT giả.
-cli_misuse() { grep -qiE 'unknown (flag|command|shorthand)|^Usage:|accepts [0-9]+ arg|required flag' <<<"$1"; }
+cli_misuse() { grep -qiE 'unknown (flag|command|shorthand)|accepts [0-9]+ arg|required flag|jwt file does not exist' <<<"$1"; }
 
 # Enroll: in thông điệp lỗi (rút gọn) ra stdout, trả mã thoát của lệnh.
 enroll() { # $1=file jwt trong controller  $2=file json đầu ra
   local out rc=0
   logrun "ziti edge enroll <jwt> -o <out>"
-  out="$(zc ziti edge enroll "$1" -o "$2" 2>&1)" || rc=$?
+  out="$(zc "$ZITI" edge enroll "$1" -o "$2" 2>&1)" || rc=$?
   printf '%s\n' "$out" | sed 's/eyJ[A-Za-z0-9._-]*/<jwt>/g' >> "$LOG"
   cli_misuse "$out" && die "Cú pháp 'ziti edge enroll' không đúng với phiên bản này. Xem $LOG"
   LAST_MSG="$(printf '%s' "$out" | grep -v '^\s*$' | tail -1 | cut -c1-120)"
@@ -94,9 +95,9 @@ create_identity() { # $1=tên  $2=role (có thể rỗng)
   local n="$1" r="${2:-}" out
   logrun "ziti edge create identity $n ${r:+-a $r} -o $WORK/$n.jwt"
   if [[ -n "$r" ]]; then
-    out="$(zc ziti edge create identity "$n" -a "$r" -o "$WORK/$n.jwt" 2>&1)" || die "tạo identity $n lỗi: $out"
+    out="$(zc "$ZITI" edge create identity "$n" -a "$r" -o "$WORK/$n.jwt" 2>&1)" || die "tạo identity $n lỗi: $out"
   else
-    out="$(zc ziti edge create identity "$n" -o "$WORK/$n.jwt" 2>&1)" || die "tạo identity $n lỗi: $out"
+    out="$(zc "$ZITI" edge create identity "$n" -o "$WORK/$n.jwt" 2>&1)" || die "tạo identity $n lỗi: $out"
   fi
   printf '%s\n' "$out" | sed 's/eyJ[A-Za-z0-9._-]*/<jwt>/g' >> "$LOG"
 }
@@ -104,15 +105,22 @@ create_identity() { # $1=tên  $2=role (có thể rỗng)
 # Lấy chứng thư/khóa PEM từ file identity JSON (trong controller) sang attacker, không in ra màn hình.
 # JSON dạng {"id":{"key":"pem:-----BEGIN ...\n...","cert":"pem:...","ca":"pem:..."}}
 stage_creds() { # $1=tên identity -> tạo $WORK/$1.crt và $WORK/$1.key trong attacker
-  local n="$1" js
-  js="$(zc cat "$WORK/$n.json" | tr -d '\n')"
-  for kind in cert key; do
-    printf '%s' "$js" \
-      | sed -E "s/.*\"$kind\" *: *\"pem:([^\"]*)\".*/\1/" \
-      | { read -r pem; printf '%b\n' "$pem"; } \
-      | za sh -c "mkdir -p $WORK && cat > $WORK/$n.$([[ $kind == cert ]] && echo crt || echo key)"
-  done
-  za sh -c "head -1 $WORK/$n.crt | grep -q 'BEGIN CERTIFICATE' && head -1 $WORK/$n.key | grep -q 'BEGIN'" \
+  local n="$1"
+  # Bước 1: chép nguyên file identity JSON sang attacker (qua stdin, có -i)
+  zc cat "$WORK/$n.json" \
+    | docker exec -i "$ATTACKER" sh -c 'mkdir -p "$1" && cat > "$1/$2.json"' sh "$WORK" "$n" \
+    || die "Không chép được file identity của $n sang attacker"
+  # Bước 2: trích cert và key ngay trong attacker (không còn đường ống dài ở phía host)
+  docker exec "$ATTACKER" sh -c '
+    d="$1"; n="$2"
+    for k in cert:crt key:key; do
+      kind=${k%%:*}; ext=${k##*:}
+      tr -d "\n" < "$d/$n.json" \
+        | sed -E "s/.*\"$kind\" *: *\"pem:([^\"]*)\".*/\1/" \
+        | sed "s/\\\\n/\n/g" > "$d/$n.$ext"
+    done
+    head -1 "$d/$n.crt" | grep -q "BEGIN CERTIFICATE" && head -1 "$d/$n.key" | grep -q BEGIN
+  ' sh "$WORK" "$n" \
     || die "Không trích được chứng thư/khóa của $n từ file identity (định dạng JSON khác dự kiến)"
 }
 
@@ -147,9 +155,9 @@ expect() { # id mô_tả kỳ_vọng kết_quả điều_kiện_đúng(0/1)
 # ---------- chuẩn bị ----------
 echo "[i] Đăng nhập controller và dọn rác của lần chạy trước..."
 zlogin || die "Đăng nhập controller thất bại. Xem $LOG"
-for n in "${NAMES[@]}"; do zc ziti edge delete identity "$n" >/dev/null 2>&1 || true; done
+for n in "${NAMES[@]}"; do zc "$ZITI" edge delete identity "$n" >/dev/null 2>&1 || true; done
 zc sh -c "rm -rf $WORK && mkdir -p $WORK" ; za sh -c "rm -rf $WORK && mkdir -p $WORK"
-zc ziti edge list services 2>>"$LOG" | grep -q web-service \
+zc "$ZITI" edge list services 2>>"$LOG" | grep -q web-service \
   || die "Chưa có web-service: chạy controller-init (20-ziti-policy.sh) trước."
 
 create_identity idtest-replay ""
@@ -160,13 +168,14 @@ create_identity idtest-revoke "clients"
 
 echo "[i] Chạy kịch bản..."
 # I1 + I2: enroll hợp lệ rồi replay
+zc cp "$WORK/idtest-replay.jwt" "$WORK/idtest-replay.keep.jwt"
 if enroll "$WORK/idtest-replay.jwt" "$WORK/idtest-replay.json"; then
   row I1 "enroll lần đầu bằng JWT hợp lệ" "thành công" "thành công" "ĐẠT"
 else
   die "I1 thất bại (điều kiện tiên quyết): $LAST_MSG. Xem $LOG"
 fi
 rm_json="$WORK/idtest-replay-2.json"
-if enroll "$WORK/idtest-replay.jwt" "$rm_json"; then rc=0; else rc=1; fi
+if enroll "$WORK/idtest-replay.keep.jwt" "$rm_json"; then rc=0; else rc=1; fi
 expect I2 "dùng lại JWT đã enroll (replay)" "bị từ chối" "$([[ $rc == 1 ]] && echo "bị từ chối: $LAST_MSG" || echo "ENROLL ĐƯỢC LẦN 2")" "$rc"
 
 # I3: JWT bị sửa chữ ký (đổi 4 ký tự cuối)
@@ -211,7 +220,7 @@ stage_creds idtest-revoke
 read -r code web ssh <<<"$(probe $WORK/idtest-revoke.crt $WORK/idtest-revoke.key)"
 [[ "$code" == 200 && "$web" == 1 ]] || die "Trước khi thu hồi, idtest-revoke phải thấy web-service (HTTP $code web=$web). Kiểm tra policy web-dial."
 logrun "ziti edge update identity idtest-revoke --role-attributes ''"
-zc ziti edge update identity idtest-revoke --role-attributes "" >>"$LOG" 2>&1 || die "Gỡ role lỗi. Xem $LOG"
+zc "$ZITI" edge update identity idtest-revoke --role-attributes "" >>"$LOG" 2>&1 || die "Gỡ role lỗi. Xem $LOG"
 for _ in 1 2 3 4 5; do
   read -r code web ssh <<<"$(probe $WORK/idtest-revoke.crt $WORK/idtest-revoke.key)"
   [[ "$web" == 0 ]] && break; sleep 2
@@ -221,7 +230,7 @@ expect I9 "gỡ role clients rồi xác thực lại bằng cùng chứng thư" 
 
 # I10: xóa identity
 logrun "ziti edge delete identity idtest-revoke"
-zc ziti edge delete identity idtest-revoke >>"$LOG" 2>&1 || die "Xóa identity lỗi. Xem $LOG"
+zc "$ZITI" edge delete identity idtest-revoke >>"$LOG" 2>&1 || die "Xóa identity lỗi. Xem $LOG"
 for _ in 1 2 3 4 5; do
   read -r code web ssh <<<"$(probe $WORK/idtest-revoke.crt $WORK/idtest-revoke.key)"
   [[ "$code" != 200 ]] && break; sleep 2

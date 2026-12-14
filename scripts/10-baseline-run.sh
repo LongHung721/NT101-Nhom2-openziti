@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
-# GIAI ĐOẠN 1: dựng lab baseline (không Ziti), tấn công thử và lưu bằng chứng.
-# Dùng:  ./scripts/10-baseline-run.sh
-# Kết quả nằm trong evidence/baseline/
-# Chỉ chạy trong lab do nhóm tự dựng.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# Git Bash trên Windows tự đổi tham số bắt đầu bằng "/" (vd /evidence/...) thành
-# "C:/Program Files/Git/evidence/...". Tắt hành vi đó. Vô hại trên Linux/macOS/WSL.
 export MSYS_NO_PATHCONV=1
 export MSYS2_ARG_CONV_EXCL="*"
 
@@ -16,7 +10,6 @@ OUT_HOST="evidence/baseline"
 OUT_CTR="/evidence/baseline"
 WEB_IP="172.28.0.10"
 
-# Thông tin đăng nhập GIẢ, chỉ dùng trong lab để minh họa việc bị nghe lén.
 DEMO_USER="demo-user"
 DEMO_PASS="Demo@123"
 
